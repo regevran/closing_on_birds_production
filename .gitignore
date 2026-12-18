@@ -1,0 +1,50 @@
+# Audio / video binaries
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+*.mp4
+*.mov
+*.mkv
+
+# Audacity projects and temp files
+*.aup3
+*.aup3-shm
+*.aup3-wal
+*.aup
+*.au
+
+# Mid-work / generated files
+work/
+episodes/
+stage-*/
+pass-*/
+*.log
+*.ivrit_words.json
+*_words.json
+*_words_labelled.json
+*_merged_transcript.txt
+*_merged.srt
+placeholders.json
+*.srt
+*.xml
+*_cuts.txt
+*_cuts.json
+STAGE.md
+TRACK.md
+!templates/STAGE.md
+!templates/TRACK.md
+
+# Editor / OS / Python artifacts
+*.swp
+*.swo
+.*.swp
+*~
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.uv/
+.pytest_cache/

@@ -221,7 +221,11 @@ Checks performed (all written into `qa_report.md` / `qa_report.json`):
 4. **Dead air** — internal silence gaps ≥ 1.5 s below −45 dBFS (configurable
    `--silence-gap`).
 5. **Level consistency** — 5 s windows deviating > 6 dB from the median active level
-   (`--level-db`), e.g. a louder intro/outro or an unbalanced section.
+   (`--level-db`), e.g. a louder intro/outro or an unbalanced section. Deliberately
+   mastered sections (music intro, **promo/teaser excerpt**, outro) are expected to be
+   louder — do not lower them; exclude them from this check with
+   `--exclude START-END` (e.g. `--exclude 0:00-0:57`; repeatable) and record the
+   intentional level difference in `STAGE.md`.
 6. **Abrupt transients (clicks)** — sample-to-sample jumps ≥ 0.35 (`--jump-threshold`),
    grouped within 150 ms; flagged `warn` when surrounded by quiet audio (possible
    click/splice), `info` when inside speech (possible plosive).

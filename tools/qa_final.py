@@ -40,6 +40,8 @@ ap.add_argument("--out-dir", required=True, help="directory for report + labels"
 ap.add_argument("--prefix", default="qa", help="output filename prefix (default: qa)")
 ap.add_argument("--silence-gap", type=float, default=1.5, help="flag internal silence gaps >= this many seconds (default 1.5)")
 ap.add_argument("--level-db", type=float, default=6.0, help="flag 5 s windows whose RMS deviates from median by more than this (default 6 dB)")
+ap.add_argument("--exclude", action="append", default=[], metavar="START-END",
+                help="time range to exclude from the level-consistency check (seconds or mm:ss), e.g. 0:00-0:57; repeatable")
 ap.add_argument("--jump-threshold", type=float, default=0.35, help="sample-to-sample jump threshold for click candidates (default 0.35)")
 ap.add_argument("--burst-peak", type=float, default=0.03, help="minimum 10 ms RMS for an isolated burst (default 0.03)")
 ap.add_argument("--burst-max-ms", type=float, default=150, help="maximum isolated-burst duration in ms (default 150)")
@@ -58,6 +60,27 @@ def fmt(t):
 
 def fmt_sec(t):
     return f"{fmt(t)} ({t:.3f} s)"
+
+
+def parse_time(v):
+    v = v.strip()
+    if ":" in v:
+        parts = [float(x) for x in v.split(":")]
+        t = 0.0
+        for x in parts:
+            t = t * 60 + x
+        return t
+    return float(v)
+
+
+excluded = []
+for item in a.exclude:
+    left, right = item.split("-", 1)
+    excluded.append((parse_time(left), parse_time(right)))
+
+
+def in_excluded(t0, t1):
+    return any(not (t1 <= s or t0 >= e) for s, e in excluded)
 
 
 # ---- probe + decode -------------------------------------------------------
@@ -159,7 +182,9 @@ w_db = 20 * np.log10(w_rms + 1e-12)
 # use active (non-silent) windows for the reference level
 active = w_db > -45
 med = float(np.median(w_db[active])) if np.any(active) else -120.0
-outliers = [(k, w_db[k]) for k in range(nwin) if active[k] and abs(w_db[k] - med) > a.level_db]
+outliers = [(k, w_db[k]) for k in range(nwin)
+            if active[k] and abs(w_db[k] - med) > a.level_db
+            and not in_excluded(k * win, min((k + 1) * win, dur))]
 # group consecutive outlier windows
 level_ranges = []
 for k, v in outliers:
@@ -167,8 +192,10 @@ for k, v in outliers:
         level_ranges[-1][1] = k
     else:
         level_ranges.append([k, k])
+excl_note = ("" if not excluded else "; excluded intentional: " +
+             ", ".join(f"{fmt(s)}-{fmt(e)}" for s, e in excluded))
 add_check("Level consistency", len(level_ranges) == 0,
-          f"median active window level {med:.1f} dB; {len(level_ranges)} runs deviating > {a.level_db:.1f} dB" +
+          f"median active window level {med:.1f} dB; {len(level_ranges)} runs deviating > {a.level_db:.1f} dB" + excl_note +
           ("" if not level_ranges else ": " + ", ".join(
               f"{fmt(s * win)}-{fmt((e + 1) * win)}" for s, e in level_ranges)))
 for s, e in level_ranges:
@@ -247,6 +274,7 @@ report = {
     "checks": [{"name": n, "status": st, "detail": d} for n, st, d in checks],
     "issues": issues,
     "label_pad_s": a.label_pad,
+    "excluded_ranges": [{"start": round(s, 3), "end": round(e, 3)} for s, e in excluded],
 }
 json.dump(report, open(out_dir / f"{a.prefix}_report.json", "w", encoding="utf-8"),
           ensure_ascii=False, indent=1)

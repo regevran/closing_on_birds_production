@@ -7,9 +7,11 @@
   `stage-5` Text edit, `stage-6` Audio edit, `stage-7` Finalize, `stage-8` Upload.
 - A stage **reads only from earlier stages** and writes new files; never overwrite or
   delete an earlier stage's outputs.
-- When the same phase is repeated (another Rescript edit, another shortening round,
-  re-filtering after a fix), add a numbered pass subfolder instead of changing the stage
-  number: `stage-5/pass-1/`, `stage-5/pass-2/`, … The first pass of a phase is `pass-1`.
+- Every stage has a `pass-1/` folder holding that pass's outputs. When the same phase is
+  repeated (another Rescript edit, another shortening round, re-filtering after a fix),
+  add a numbered pass folder instead of changing the stage number:
+  `stage-5/pass-2/`, `stage-5/pass-3/`, … `new_episode.py` creates `pass-1/` for all
+  stages.
 - Every episode lives in its own local folder **outside this repository**
   (e.g. `~/Music/closing_on_birds/<guest>/`); episode files are never committed.
 
@@ -19,13 +21,15 @@
 <episode>/                      episode work folder (not in repo)
 ├── TRACK.md                    checklist: what was eventually used in the final
 ├── stage-1/
-│   └── STAGE.md                manifest for this stage
+│   ├── STAGE.md                manifest for this stage
+│   └── pass-1/                 outputs of pass 1
 ├── stage-2/
 │   ├── STAGE.md
-│   └── pass-1/                 (only needed when a phase is repeated)
+│   └── pass-1/
 ├── ...
 └── stage-8/
-    └── STAGE.md
+    ├── STAGE.md
+    └── pass-1/
 ```
 
 Files inside stage folders keep descriptive names (raw audio, aligned tracks, Rescript
@@ -61,4 +65,4 @@ python3 production/tools/new_episode.py --guest="<guest name>" --root <parent di
 ```
 
 This creates `<parent dir>/<guest>/` with `TRACK.md` and `stage-1` … `stage-8`, each
-containing a `STAGE.md` from `templates/STAGE.md`.
+containing a `STAGE.md` from `templates/STAGE.md` and a `pass-1/` folder.

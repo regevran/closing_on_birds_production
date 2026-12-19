@@ -4,6 +4,7 @@
 Creates <root>/<guest>/ containing:
   TRACK.md                 episode checklist (from templates/TRACK.md)
   stage-1/STAGE.md ... stage-8/STAGE.md  (from templates/STAGE.md)
+  stage-1/pass-1/ ... stage-8/pass-1/    (one folder per pass)
 
 The episode folder is a local work directory, not part of this repository.
 
@@ -57,6 +58,7 @@ if not track_path.exists() or a.force:
 for n, phase in enumerate(PHASES, 1):
     sdir = episode_dir / f"stage-{n}"
     sdir.mkdir(exist_ok=True)
+    (sdir / "pass-1").mkdir(exist_ok=True)
     manifest = sdir / "STAGE.md"
     if manifest.exists() and not a.force:
         continue

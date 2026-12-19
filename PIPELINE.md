@@ -211,7 +211,8 @@ QA before upload (`qa_final.py`, run on the exported final WAV):
 ```bash
 uv run --python 3.12 --with numpy python \
   ~/Music/closing_on_birds/production/tools/qa_final.py \
-  --audio stage-7/pass-1/<final>.wav --out-dir stage-7/pass-1
+  --audio stage-7/pass-1/<final>.wav --out-dir stage-7/pass-1 \
+  --overlap-aup3 <final Audacity project>.aup3
 ```
 Checks performed (all written into `qa_report.md` / `qa_report.json`):
 1. **Format / container** — PCM, 44.1 kHz, mono, bit depth, duration.
@@ -231,6 +232,12 @@ Checks performed (all written into `qa_report.md` / `qa_report.json`):
    click/splice), `info` when inside speech (possible plosive).
 7. **Isolated short bursts** — ≤ 150 ms sounds surrounded by silence (possible clicks,
    coughs, artefacts).
+8. **Simultaneous speech (overlap)** — checks every pair of **separated speaker tracks**
+   for simultaneous activity above −45 dBFS (`--overlap-threshold`) for ≥ 0.05 s
+   (`--overlap-min`); expects **zero** in an untangled conversation. Provide the tracks
+   with `--overlap-aup3 <final_stage.aup3>` (all wavetracks are read directly from the
+   Audacity project) or repeated `--overlap-track NAME=WAV`; the check is reported as
+   SKIP if neither is given.
 
 Outputs in the same folder: `qa_report.md` (human-readable), `qa_report.json`,
 `qa_labels.txt` — Audacity **region labels** around every flagged issue (padded ±0.5 s,

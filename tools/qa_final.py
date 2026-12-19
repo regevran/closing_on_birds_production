@@ -17,6 +17,10 @@ Checks:
     grouped within 150 ms
   - isolated short bursts: <= 150 ms sounds surrounded by silence (possible clicks,
     coughs, artefacts)
+  - simultaneous speech (overlap): with separated speaker tracks (from an Audacity
+    project via --overlap-aup3, or WAVs via --overlap-track NAME=WAV), checks every
+    pair of tracks for simultaneous activity above a threshold (expects zero in an
+    untangled conversation)
 
 Usage:
   uv run --python 3.12 --with numpy python tools/qa_final.py \
@@ -25,7 +29,10 @@ Outputs in --out-dir:
   qa_report.md, qa_report.json, qa_labels.txt
 """
 import argparse
+import itertools
 import json
+import sqlite3
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +53,11 @@ ap.add_argument("--jump-threshold", type=float, default=0.35, help="sample-to-sa
 ap.add_argument("--burst-peak", type=float, default=0.03, help="minimum 10 ms RMS for an isolated burst (default 0.03)")
 ap.add_argument("--burst-max-ms", type=float, default=150, help="maximum isolated-burst duration in ms (default 150)")
 ap.add_argument("--label-pad", type=float, default=0.5, help="seconds of padding around each flagged region label (default 0.5)")
+ap.add_argument("--overlap-aup3", default=None, help="Audacity project (.aup3) with separated speaker tracks for the simultaneous-speech check")
+ap.add_argument("--overlap-track", action="append", default=[], metavar="NAME=WAV",
+                help="separated speaker track WAV for the simultaneous-speech check (repeat for >= 2 tracks; alternative to --overlap-aup3)")
+ap.add_argument("--overlap-threshold", type=float, default=-45.0, help="activity threshold in dBFS for overlap detection (default -45)")
+ap.add_argument("--overlap-min", type=float, default=0.05, help="minimum simultaneous-speech duration in seconds to flag (default 0.05)")
 a = ap.parse_args()
 
 audio_path = Path(a.audio)
@@ -83,6 +95,126 @@ def in_excluded(t0, t1):
     return any(not (t1 <= s or t0 >= e) for s, e in excluded)
 
 
+# ---- helpers for the simultaneous-speech (overlap) check ------------------
+def _decode_env(items, hop_s=0.02, sr=SR):
+    """Return dict name -> 20 ms RMS envelope in dBFS, indexed from timeline 0."""
+    h = int(hop_s * sr)
+    envs = {}
+    for name, arr in items:
+        n = len(arr) // h
+        e = np.sqrt(np.mean(arr[:n * h].reshape(n, h).astype(np.float64) ** 2, axis=1))
+        envs[name] = 20 * np.log10(e + 1e-12)
+    return envs
+
+
+def _load_wav_env(name, path, hop_s=0.02):
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", str(SR), "-"],
+        check=True, capture_output=True).stdout
+    arr = np.frombuffer(raw, dtype=np.float32)
+    return {name: _decode_env([(name, arr)], hop_s)[name]}
+
+
+def _load_aup3_envs(path, hop_s=0.02):
+    """Extract all wavetracks from an Audacity .aup3 project and return
+    name -> 20 ms RMS envelope (dBFS) on the project timeline."""
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    doc = con.execute("select doc from project").fetchone()[0]
+    dct = con.execute("select dict from project").fetchone()[0]
+
+    # tag dictionary: UTF-32LE strings after a small header per entry
+    names = []
+    p = 0
+    while p < len(dct) - 4:
+        v = struct.unpack_from("<I", dct, p)[0]
+        if 9 <= v < 0x7F:
+            q = p
+            buf = []
+            while q < len(dct) - 3:
+                vv = struct.unpack_from("<I", dct, q)[0]
+                if 9 <= vv < 0x7F:
+                    buf.append(chr(vv)); q += 4
+                else:
+                    break
+            names.append("".join(buf)); p = q
+        else:
+            p += 1
+
+    def nm(i):
+        return names[i] if i < len(names) else f"#{i}"
+
+    def read_str(i):
+        n = struct.unpack_from("<I", doc, i)[0]; i += 4
+        return "".join(chr(struct.unpack_from("<I", doc, i + 4 * j)[0]) for j in range(n // 4)), i + n
+
+    root = None; stack = []; i = 714
+    while i < len(doc):
+        op = doc[i]
+        if op == 1:
+            tid = struct.unpack_from("<H", doc, i + 1)[0]; i += 3
+            e = {"tag": nm(tid), "attrs": {}, "children": []}
+            (stack[-1]["children"] if stack else []).append(e)
+            if not stack:
+                root = e
+            stack.append(e)
+        elif op == 2:
+            i += 3; stack.pop()
+        elif op == 3:
+            aid = struct.unpack_from("<H", doc, i + 1)[0]; val, i = read_str(i + 3); stack[-1]["attrs"][nm(aid)] = val
+        elif op == 4:
+            aid = struct.unpack_from("<H", doc, i + 1)[0]; stack[-1]["attrs"][nm(aid)] = struct.unpack_from("<i", doc, i + 3)[0]; i += 7
+        elif op == 5:
+            aid = struct.unpack_from("<H", doc, i + 1)[0]; stack[-1]["attrs"][nm(aid)] = bool(doc[i + 3]); i += 4
+        elif op in (6, 8):
+            aid = struct.unpack_from("<H", doc, i + 1)[0]; stack[-1]["attrs"].setdefault(nm(aid), struct.unpack_from("<i", doc, i + 3)[0]); i += 7
+        elif op == 7:
+            aid = struct.unpack_from("<H", doc, i + 1)[0]; stack[-1]["attrs"].setdefault(nm(aid), struct.unpack_from("<q", doc, i + 3)[0]); i += 11
+        elif op == 10:
+            aid = struct.unpack_from("<H", doc, i + 1)[0]; stack[-1]["attrs"][nm(aid)] = struct.unpack_from("<d", doc, i + 3)[0]; i += 15
+        elif op == 12:
+            n = struct.unpack_from("<I", doc, i + 1)[0]; i += 5 + n
+        else:
+            raise RuntimeError(f"unsupported aup3 doc token 0x{op:02x} at {i}")
+
+    envs = {}
+    h = int(hop_s * SR)
+    for ch in root["children"]:
+        if ch["tag"] != "wavetrack":
+            continue
+        tname = ch["attrs"].get("name", "track")
+        clips = []
+        for c in ch["children"]:
+            if c["tag"] != "waveclip":
+                continue
+            ca = c["attrs"]
+            seq = next(x for x in c["children"] if x["tag"] == "sequence")
+            blocks = sorted((b["attrs"]["start"], b["attrs"]["length"], b["attrs"]["blockid"])
+                            for b in seq["children"] if b["tag"] == "waveblock")
+            clips.append((ca.get("offset", 0.0), ca.get("trimLeft", 0.0), ca.get("trimRight", 0.0),
+                          seq["attrs"]["numsamples"], blocks))
+        if not clips:
+            continue
+        end = max(int(round((off + tl + (ns / SR - tl - tr)) * SR)) for off, tl, tr, ns, _ in clips)
+        arr = np.zeros(max(0, end), dtype=np.float32)
+        for off, tl, tr, ns, blocks in clips:
+            s0 = int(round(tl * SR)); s1 = int(round(ns - tr * SR))
+            t0 = int(round((off + tl) * SR))
+            for (bs, bl, bid) in blocks:
+                aa = max(bs, s0); bb = min(bs + bl, s1)
+                if aa >= bb:
+                    continue
+                blob = con.execute("select samples from sampleblocks where blockid=?", (bid,)).fetchone()[0]
+                blk = np.frombuffer(blob, dtype="<f4")
+                end_i = min(len(arr), t0 + (bb - s0))
+                arr[t0 + (aa - s0):end_i] = blk[aa - bs:aa - bs + (end_i - (t0 + (aa - s0)))]
+        n = len(arr) // h
+        e = np.sqrt(np.mean(arr[:n * h].reshape(n, h).astype(np.float64) ** 2, axis=1))
+        envs[tname] = 20 * np.log10(e + 1e-12)
+        print(f"  loaded aup3 track '{tname}': {n * hop_s:.1f} s", flush=True)
+    con.close()
+    return envs
+
+
 # ---- probe + decode -------------------------------------------------------
 probe = json.loads(subprocess.run(
     ["ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", str(audio_path)],
@@ -107,7 +239,8 @@ def add_issue(kind, severity, start, end, note):
 
 
 def add_check(name, ok, detail):
-    checks.append((name, "PASS" if ok else "WARN", detail))
+    status = "SKIP" if ok is None else ("PASS" if bool(ok) else "WARN")
+    checks.append((name, status, detail))
 
 
 # ---- 1. format ------------------------------------------------------------
@@ -261,6 +394,61 @@ add_check("Isolated short bursts", len(bursts) == 0,
 for t0, bd in bursts:
     add_issue("isolated burst", "warn", t0, t0 + max(bd, 0.15),
               f"short burst ({bd * 1000:.0f} ms) surrounded by silence")
+
+# ---- 8. simultaneous speech (overlap) ------------------------------------
+track_envs = {}
+try:
+    if a.overlap_aup3:
+        track_envs.update(_load_aup3_envs(a.overlap_aup3))
+    for spec in a.overlap_track:
+        if "=" not in spec:
+            sys.exit(f"--overlap-track expects NAME=WAV, got: {spec}")
+        nm_, wav_ = spec.split("=", 1)
+        track_envs.update(_load_wav_env(nm_, wav_))
+except Exception as e:
+    add_check("Simultaneous speech (overlap)", False, f"could not load overlap tracks: {e}")
+    track_envs = {}
+
+if len(track_envs) < 2:
+    add_check("Simultaneous speech (overlap)", None,
+              "not evaluated — provide --overlap-aup3 or >= 2 --overlap-track NAME=WAV")
+else:
+    hop = 0.02
+    nf = max(len(e) for e in track_envs.values())
+    padded = {nm_: np.concatenate([e, np.full(nf - len(e), -240.0)]) for nm_, e in track_envs.items()}
+    overlap_regions = []
+    tiny = []
+    for n1, n2 in itertools.combinations(sorted(padded), 2):
+        both = (padded[n1] > a.overlap_threshold) & (padded[n2] > a.overlap_threshold)
+        idx = np.where(both)[0]
+        runs = []
+        for i in idx:
+            if runs and i <= runs[-1][1] + 1:
+                runs[-1][1] = i
+            else:
+                runs.append([i, i])
+        for s_i, e_i in runs:
+            t0, t1 = s_i * hop, (e_i + 1) * hop
+            dur_r = t1 - t0
+            if dur_r >= a.overlap_min:
+                e1 = padded[n1][s_i:e_i + 1]; e2 = padded[n2][s_i:e_i + 1]
+                overlap_regions.append((t0, t1, n1, n2, float(np.median(e1)), float(np.median(e2))))
+            else:
+                tiny.append((t0, t1, n1, n2, dur_r))
+    overlap_regions.sort()
+    tiny.sort()
+    detail = (f"{len(overlap_regions)} simultaneous regions >= {a.overlap_min:.2f} s "
+              f"({a.overlap_threshold:.0f} dBFS threshold, {len(track_envs)} tracks)")
+    if overlap_regions:
+        detail += ": " + ", ".join(f"{fmt(t)}-{fmt(e)} ({n1}+{n2}, {e - t:.2f} s)"
+                                   for t, e, n1, n2, _, _ in overlap_regions[:12])
+    elif tiny:
+        t, e, n1, n2, d = max(tiny, key=lambda r: r[4])
+        detail += f"; longest sub-threshold blip {d:.2f} s at {fmt(t)} ({n1}+{n2})"
+    add_check("Simultaneous speech (overlap)", len(overlap_regions) == 0, detail)
+    for t0, t1, n1, n2, m1, m2 in overlap_regions:
+        add_issue("overlap", "warn", t0, t1,
+                  f"simultaneous speech {n1} ({m1:.0f} dB) + {n2} ({m2:.0f} dB), {t1 - t0:.2f} s")
 
 # ---- write outputs --------------------------------------------------------
 issues.sort(key=lambda r: r["start"])

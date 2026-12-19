@@ -198,13 +198,49 @@ Phase 5.
 
 ## 7. Finalize
 
-Done in **Audacity**.
+Done in **Audacity**, then automated QA on the exported file — **always before moving the
+final WAV to stage-8**.
 
+Authoring:
 - Add the **intro**, any needed **pauses**, and the **outro**.
 - Final listening pass over the whole episode; check level consistency and joins.
 - Export the **final merged WAV** for delivery (e.g. 44.1 kHz mono/stereo; 16-bit or
-  24-bit per uploader requirements).
-- Keep the final WAV and the Audacity project files.
+  24-bit per uploader requirements) and keep the Audacity project files.
+
+QA before upload (`qa_final.py`, run on the exported final WAV):
+```bash
+uv run --python 3.12 --with numpy python \
+  ~/Music/closing_on_birds/production/tools/qa_final.py \
+  --audio stage-7/pass-1/<final>.wav --out-dir stage-7/pass-1
+```
+Checks performed (all written into `qa_report.md` / `qa_report.json`):
+1. **Format / container** — PCM, 44.1 kHz, mono, bit depth, duration.
+2. **Signal integrity** — finite samples, sample peak (dBFS), clipping count, overall
+   RMS, DC offset.
+3. **Head / tail** — leading silence, trailing silence, first/last audible sample.
+4. **Dead air** — internal silence gaps ≥ 1.5 s below −45 dBFS (configurable
+   `--silence-gap`).
+5. **Level consistency** — 5 s windows deviating > 6 dB from the median active level
+   (`--level-db`), e.g. a louder intro/outro or an unbalanced section.
+6. **Abrupt transients (clicks)** — sample-to-sample jumps ≥ 0.35 (`--jump-threshold`),
+   grouped within 150 ms; flagged `warn` when surrounded by quiet audio (possible
+   click/splice), `info` when inside speech (possible plosive).
+7. **Isolated short bursts** — ≤ 150 ms sounds surrounded by silence (possible clicks,
+   coughs, artefacts).
+
+Outputs in the same folder: `qa_report.md` (human-readable), `qa_report.json`,
+`qa_labels.txt` — Audacity **region labels** around every flagged issue (padded ±0.5 s,
+or the exact span for level/silence flags).
+
+Manual inspection:
+- Open the final WAV in Audacity, **File → Import → Labels** → `qa_labels.txt`; click a
+  label to select that region and play it.
+- Fix real issues (short fades at joins, trim/crossfade, level fix), re-export and
+  **re-run** the QA until clean or every remaining flag is reviewed and accepted.
+- Record the checks done and the outcome in the stage's `STAGE.md`.
+- Quote times to the editor as `mm:ss.mmm (seconds)`; seconds are what Audacity's label
+  files and the QA reports use.
+- Only after QA passes: move the final WAV to `stage-8`.
 
 ## 8. Upload
 
@@ -224,6 +260,8 @@ Generic CLI scripts live in `production/tools/` (reusable for any episode):
   JSON, readable transcript, SRT
 - `rescript_to_audacity_regions.py` — Rescript JSON export (deleted flags) ↦ Audacity
   region labels `cut-N` (+ optional JSON manifest)
+- `qa_final.py` — QA checks on the final episode WAV ↦ `qa_report.md`,
+  `qa_report.json`, `qa_labels.txt` (Audacity region labels for flagged issues)
 
 Re-run commands (from the episode working directory holding the aligned audio and raw
 words JSONs):

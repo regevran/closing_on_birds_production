@@ -7,32 +7,6 @@ stage templates. Episode recordings and working files (audio, transcripts, Audac
 projects, etc.) are **not** part of the repository — each episode lives in its own local
 folder organised with the stage convention described below.
 
-## Phases
-
-| no. | phase | content | tool |
-|-----|-------|---------|------|
-| 1 | Record | Record two separated channels: host, guest | riverside.fm |
-| 2 | Align | Separate host and guest voices (no overlap); keep tracks in sync; remove head and tail | Audacity |
-| 3 | Filter | Cut filler words, studio quality, cleanup | Auphonic |
-| 4 | Transcript | Transcript the conversation | ivrit.ai + local scripts |
-| 5 | Text edit | Text-based editing — rough cuts only | Rescript |
-| 6 | Audio edit | Gentle edits based on the rough cuts | Audacity |
-| 7 | Finalize | Add intro, pauses, outro | Audacity |
-| 8 | Upload | Upload the merged WAV file | Spotify |
-
-Full details, settings and commands: **[PIPELINE.md](PIPELINE.md)**.
-
-```
-raw per-speaker tracks                      (stage-1: Record)
-   └─ aligned, untangled tracks             (stage-2: Align)
-         └─ cleaned + filler-cut tracks     (stage-3: Filter)
-               └─ transcript JSON           (stage-4: Transcript)
-                     └─ rough cuts          (stage-5: Text edit)
-                           └─ edited audio  (stage-6: Audio edit)
-                                 └─ final mix (stage-7: Finalize)
-                                       └─ published episode (stage-8: Upload)
-```
-
 ## Repository layout
 
 ```
@@ -45,6 +19,7 @@ tools/               reusable command-line scripts (Python 3.12, uv)
   insert_placeholders.py        VAD-based "..." alignment placeholders
   merge_words.py                merge passes + placeholders → Rescript JSON
   rescript_to_audacity_regions.py  Rescript cuts → Audacity region labels
+  qa_final.py                   final-episode QA → report + Audacity issue labels
   new_episode.py                scaffold a new episode's stage folders
 templates/
   STAGE.md           per-stage manifest template (copied into every stage folder)
@@ -95,6 +70,8 @@ python3 -I $TOOLS/merge_words.py \
   --out-prefix episode
 python3 -I $TOOLS/rescript_to_audacity_regions.py \
   --json aligned_mix.json --out aligned_mix_cuts.txt --manifest aligned_mix_cuts.json
+uv run --python 3.12 --with numpy python $TOOLS/qa_final.py \
+  --audio stage-7/pass-1/final.wav --out-dir stage-7/pass-1
 ```
 
 ## Maintenance
